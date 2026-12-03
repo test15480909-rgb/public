@@ -1,0 +1,28 @@
+name: 메가박스 좌석 알리미
+ 
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # 5분마다 (GitHub 사정으로 조금 늦어질 수 있음)
+  workflow_dispatch:         # Actions 화면에서 직접 실행 버튼
+ 
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 좌석 확인
+        env:
+          SEAT_API_BODY: ${{ secrets.SEAT_API_BODY }}
+          PLAY_SCHDL_NO: ${{ vars.PLAY_SCHDL_NO }}
+          BRCH_NO: ${{ vars.BRCH_NO }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ROWS: ${{ vars.ROWS || 'FGHIJK' }}
+          COL_MIN: ${{ vars.COL_MIN || '9' }}
+          COL_MAX: ${{ vars.COL_MAX || '18' }}
+          NEED: ${{ vars.NEED || '2' }}
+        run: python check_seats.py
+ 
