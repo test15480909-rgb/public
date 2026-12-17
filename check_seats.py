@@ -11,7 +11,7 @@ import urllib.request
 # ===== 설정 (환경변수로 바꿀 수 있음) =====
 SEAT_API_URL = os.environ.get("SEAT_API_URL") or \
     "https://m.megabox.co.kr/on/oh/ohz/PcntSeatChoi/selectSeatList.do"
-PLAY_SCHDL_NO = os.environ.get("PLAY_SCHDL_NO") or "2612190028001"   # 회차 번호 (12/19 12:40 대전 돌비)
+PLAY_SCHDL_NO = os.environ.get("PLAY_SCHDL_NO") or "2612190028001"   # 회차 번호 (GitHub 변수 PLAY_SCHDL_NO가 우선)
 BRCH_NO = os.environ.get("BRCH_NO") or "0028"                        # 지점 번호 (대전신세계)
 # Payload를 따로 알면 SEAT_API_BODY에 넣으면 그게 우선. 없으면 회차·지점 번호로 만든다.
 SEAT_API_BODY = os.environ.get("SEAT_API_BODY") or \
@@ -30,23 +30,39 @@ def fetch_seats():
     if LOCAL_JSON:
         with open(LOCAL_JSON, encoding="utf-8") as f:
             return json.load(f)
-    if not SEAT_API_URL:
-        sys.exit("SEAT_API_URL이 비어 있어요.")
-    req = urllib.request.Request(
-        SEAT_API_URL,
-        data=SEAT_API_BODY.encode("utf-8") if SEAT_API_BODY else None,
-        headers={
-            "Content-Type": ("application/json; charset=UTF-8"
-                             if SEAT_API_BODY.strip().startswith("{")
-                             else "application/x-www-form-urlencoded; charset=UTF-8"),
-            "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36",
-            "Referer": "https://m.megabox.co.kr/booking/seat",
-            "X-Requested-With": "XMLHttpRequest",
-        },
-        method="POST" if SEAT_API_BODY else "GET",
-    )
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.load(r)
+    # PC 주소와 모바일 주소를 번갈아 시도한다 (한쪽이 막혀도 다른 쪽으로)
+    urls = [SEAT_API_URL] if os.environ.get("SEAT_API_URL") else [
+        "https://www.megabox.co.kr/on/oh/ohz/PcntSeatChoi/selectSeatList.do",
+        "https://m.megabox.co.kr/on/oh/ohz/PcntSeatChoi/selectSeatList.do",
+    ]
+    last_err = None
+    for attempt in range(2):
+        for url in urls:
+            host = url.split("/")[2]
+            req = urllib.request.Request(
+                url,
+                data=SEAT_API_BODY.encode("utf-8"),
+                headers={
+                    "Content-Type": ("application/json; charset=UTF-8"
+                                     if SEAT_API_BODY.strip().startswith("{")
+                                     else "application/x-www-form-urlencoded; charset=UTF-8"),
+                    "Accept": "application/json, text/javascript, */*; q=0.01",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                  "(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+                    "Origin": f"https://{host}",
+                    "Referer": f"https://{host}/booking",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=40) as r:
+                    print(f"접속 성공: {host}")
+                    return json.load(r)
+            except Exception as e:  # 시간 초과, 차단 등
+                last_err = e
+                print(f"접속 실패 ({attempt + 1}회차) {host}: {e}")
+    sys.exit(f"메가박스 서버에 접속하지 못했어요. 해외 서버 접속 차단일 수 있어요. 마지막 오류: {last_err}")
 
 
 def find_good(data):
