@@ -30,23 +30,37 @@ def in_target_area(s):
     return bool(m) and AREA_MIN <= int(m.group(1)) <= AREA_MAX
 
 
-def decompress_body(raw_bytes, encoding):
-    """Content-Encoding에 따라 압축 해제"""
-    enc = (encoding or "").lower().strip()
+def smart_decompress(raw_bytes, header_encoding=""):
+    """헤더와 무관하게 바이트 매직 넘버로 압축 감지 후 해제"""
+    # gzip 매직: 1F 8B
+    if raw_bytes[:2] == b"\x1f\x8b":
+        return gzip.decompress(raw_bytes), "gzip(magic)"
+
+    # zlib/deflate 매직: 78 01 / 78 5E / 78 9C / 78 DA 등
+    if raw_bytes[:1] == b"\x78":
+        try:
+            return zlib.decompress(raw_bytes), "zlib(magic)"
+        except zlib.error:
+            pass
+
+    # 헤더 기반 fallback
+    enc = (header_encoding or "").lower()
     if "gzip" in enc:
-        return gzip.decompress(raw_bytes)
+        return gzip.decompress(raw_bytes), "gzip(header)"
     if "deflate" in enc:
         try:
-            return zlib.decompress(raw_bytes)
+            return zlib.decompress(raw_bytes), "deflate(header)"
         except zlib.error:
-            return zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
+            return zlib.decompress(raw_bytes, -zlib.MAX_WBITS), "raw-deflate(header)"
     if "br" in enc:
         try:
             import brotli
-            return brotli.decompress(raw_bytes)
+            return brotli.decompress(raw_bytes), "br(header)"
         except ImportError:
-            raise RuntimeError("Brotli 응답입니다. Termux에서 'pip install brotli' 실행 후 다시 시도하세요.")
-    return raw_bytes
+            raise RuntimeError("Brotli 응답입니다. 'pip install brotli' 후 재시도하세요.")
+
+    # 압축 안 됨
+    return raw_bytes, "none"
 
 
 def check_seats():
@@ -62,7 +76,7 @@ def check_seats():
     headers = {
         "Accept": "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01",
         "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Accept-Encoding": "gzip, deflate, br",
+        "Accept-Encoding": "gzip, deflate",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Cookie": COOKIE,
         "Origin": "https://ticket.melon.com",
@@ -84,9 +98,12 @@ def check_seats():
         detail = e.read().decode("utf-8", errors="replace")[:300]
         raise RuntimeError(f"[HTTP 오류] {e.code} {e.reason}\n응답 내용: {detail}")
 
-    # 압축 해제
+    # 진단용 로그 (첫 8바이트 및 헤더)
+    print(f"[디버그] Content-Encoding='{content_encoding}', 첫 8바이트={raw_bytes[:8].hex()}")
+
     try:
-        raw_bytes = decompress_body(raw_bytes, content_encoding)
+        raw_bytes, method = smart_decompress(raw_bytes, content_encoding)
+        print(f"[디버그] 압축 해제 방식: {method}, 해제 후 길이={len(raw_bytes)}")
     except Exception as e:
         raise RuntimeError(f"[압축 해제 실패] Content-Encoding={content_encoding}, 오류={e}")
 
@@ -99,7 +116,7 @@ def check_seats():
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        raise RuntimeError(f"[JSON 아님] Content-Encoding={content_encoding}, 응답 앞부분: {raw[:300]}")
+        raise RuntimeError(f"[JSON 아님] 응답 앞부분: {raw[:300]}")
 
     code = str(data.get("code", ""))
     if code and code not in ("200", "0"):
