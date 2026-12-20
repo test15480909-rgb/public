@@ -1,4 +1,5 @@
 """멜론티켓 좌석 알리미 (안드로이드 Termux용, 계속 실행)"""
+import gzip
 import json
 import os
 import re
@@ -6,6 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 PROD_ID = os.environ.get("PROD_ID", "214279")
 SCHEDULE_NO = os.environ.get("SCHEDULE_NO", "100001")
@@ -28,6 +30,25 @@ def in_target_area(s):
     return bool(m) and AREA_MIN <= int(m.group(1)) <= AREA_MAX
 
 
+def decompress_body(raw_bytes, encoding):
+    """Content-Encoding에 따라 압축 해제"""
+    enc = (encoding or "").lower().strip()
+    if "gzip" in enc:
+        return gzip.decompress(raw_bytes)
+    if "deflate" in enc:
+        try:
+            return zlib.decompress(raw_bytes)
+        except zlib.error:
+            return zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
+    if "br" in enc:
+        try:
+            import brotli
+            return brotli.decompress(raw_bytes)
+        except ImportError:
+            raise RuntimeError("Brotli 응답입니다. Termux에서 'pip install brotli' 실행 후 다시 시도하세요.")
+    return raw_bytes
+
+
 def check_seats():
     body_dict = {
         "prodId": PROD_ID,
@@ -38,10 +59,10 @@ def check_seats():
     }
     body_bytes = urllib.parse.urlencode(body_dict).encode("utf-8")
 
-    # ===== 완전한 브라우저 헤더 세트 =====
     headers = {
         "Accept": "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01",
         "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Encoding": "gzip, deflate, br",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Cookie": COOKIE,
         "Origin": "https://ticket.melon.com",
@@ -57,10 +78,19 @@ def check_seats():
 
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read()
+            content_encoding = resp.headers.get("Content-Encoding", "")
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")[:300]
         raise RuntimeError(f"[HTTP 오류] {e.code} {e.reason}\n응답 내용: {detail}")
+
+    # 압축 해제
+    try:
+        raw_bytes = decompress_body(raw_bytes, content_encoding)
+    except Exception as e:
+        raise RuntimeError(f"[압축 해제 실패] Content-Encoding={content_encoding}, 오류={e}")
+
+    raw = raw_bytes.decode("utf-8", errors="replace")
 
     match = re.search(r"getBlockSummaryCountCallBack\((.+)\);?\s*$", raw.strip(), re.S)
     if match:
@@ -69,7 +99,7 @@ def check_seats():
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        raise RuntimeError(f"[JSON 아님] 응답 앞부분: {raw[:300]}")
+        raise RuntimeError(f"[JSON 아님] Content-Encoding={content_encoding}, 응답 앞부분: {raw[:300]}")
 
     code = str(data.get("code", ""))
     if code and code not in ("200", "0"):
