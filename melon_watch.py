@@ -1,58 +1,125 @@
+"""멜론티켓 좌석 알리미 (안드로이드 Termux용, 계속 실행)
+
+YOASOBI 고양 2027-04-17 19:30 회차의 플로어 F1~F19 구역을 확인하고,
+선택 가능한 좌석이 새로 생기면 ntfy로 폰에 알림을 보낸다. 예매는 직접 한다.
+
+실행 예:
+  export MELON_COOKIE="브라우저에서_복사한_Cookie"
+  export POC_CODE="WP15"
+  export NTFY_TOPIC=mega
+  python melon_watch.py
+"""
 import json
 import os
 import time
-import urllib.request
 import urllib.parse
+import urllib.request
 
-PROD_ID = os.environ.get("PROD_ID", "214279")
-SCHEDULE_NO = os.environ.get("SCHEDULE_NO", "100001")
-POC_CODE = os.environ.get("POC_CODE", "")       # 예매 팝업에서 확인 필요
-COOKIE = os.environ.get("MELON_COOKIE", "")     # 필수: 브라우저에서 복사
-NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
-INTERVAL = int(os.environ.get("INTERVAL", "180"))
+# ===== 설정 (환경변수로 바꿀 수 있음) =====
+PROD_ID = os.environ.get("PROD_ID", "214279")          # 공연 번호
+SCHEDULE_NO = os.environ.get("SCHEDULE_NO", "100001")  # 회차 (2027-04-17 19:30)
+POC_CODE = os.environ.get("POC_CODE", "WP15")          # 예매 팝업에서 확인한 값
+COOKIE = os.environ.get("MELON_COOKIE", "")            # 필수: 브라우저에서 복사
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")          # ntfy 토픽
+INTERVAL = int(os.environ.get("INTERVAL", "180"))      # 확인 간격(초)
+NEED = int(os.environ.get("NEED", "1"))                # 필요한 최소 빈 좌석 수
 
 API_URL = "https://ticket.melon.com/tktapi/product/block/summary.json?v=1"
 
+# ===== 요청 헤더 (여기에 header를 넣습니다) =====
+def build_headers():
+    return {
+        'Accept': 'text/javascript, application/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'Cookie': COOKIE,   # 환경변수 MELON_COOKIE 값을 그대로 사용
+        'Host': 'ticket.melon.com',
+        'Referer': 'https://ticket.melon.com/reservation/popup/stepBlock.htm',
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
+    }
+
+
 def check_seats():
+    """전체 구역의 좌석 현황을 한 번에 가져온다."""
     body = urllib.parse.urlencode({
         "prodId": PROD_ID,
         "pocCode": POC_CODE,
         "scheduleNo": SCHEDULE_NO,
-    }).encode()
-    req = urllib.request.Request(API_URL, data=body, headers={
-        "Cookie": COOKIE,                          # 핵심: 반드시 포함
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36",
-        "Referer": "https://ticket.melon.com/reservation/popup/stepBlock.htm",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "Accept": "text/javascript, application/javascript, */*; q=0.01",
-    })
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode())
+    }).encode("utf-8")
 
-def notify(msg):
-    if not NTFY_TOPIC:
-        return
-    urllib.request.urlopen(
-        f"https://ntfy.sh/{NTFY_TOPIC}",
-        data=msg.encode("utf-8")
+    req = urllib.request.Request(
+        API_URL,
+        data=body,
+        headers=build_headers(),   # <-- 여기서 header가 적용됨
+        method="POST",
     )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def send_ntfy(msg):
+    """ntfy로 폰에 푸시 알림을 보낸다."""
+    if not NTFY_TOPIC:
+        print("NTFY_TOPIC이 설정되지 않아 알림을 보내지 않습니다.")
+        return
+    try:
+        urllib.request.urlopen(
+            f"https://ntfy.sh/{NTFY_TOPIC}",
+            data=msg.encode("utf-8"),
+            timeout=10,
+        )
+        print(f"[알림 전송] {msg}")
+    except Exception as e:
+        print(f"알림 전송 실패: {e}")
+
 
 def main():
+    if not COOKIE:
+        print("오류: MELON_COOKIE 환경변수가 비어 있습니다.")
+        print('  export MELON_COOKIE="브라우저에서_복사한_Cookie"')
+        return
+
+    print(f"멜론 좌석 알리미 시작: PROD_ID={PROD_ID}, SCHEDULE_NO={SCHEDULE_NO}")
+    print(f"{INTERVAL}초마다 전체 구역 확인 / ntfy 토픽={NTFY_TOPIC}")
+
+    last_notified = set()  # 이미 알린 구역 기록 (중복 알림 방지)
+
     while True:
         try:
             data = check_seats()
             summary = data.get("summary", [])
-            hits = [s for s in summary if s.get("realSeatCntlk", 0) > 0]
+
+            hits = [
+                s for s in summary
+                if int(s.get("realSeatCntlk", 0)) >= NEED
+            ]
+
             if hits:
                 lines = []
+                current = set()
                 for s in hits:
-                    name = f"{s.get('floorName','')} {s.get('areaName','')}".strip()
-                    lines.append(f"{name}: {s['realSeatCntlk']}석")
-                notify("\n".join(lines))
+                    floor_name = s.get("floorName", "")
+                    area_name = s.get("areaName", "")
+                    cnt = s.get("realSeatCntlk", 0)
+                    key = f"{floor_name} {area_name}"
+                    current.add(key)
+                    lines.append(f"{key}: {cnt}석")
+
+                # 새로 생긴 구역이 있을 때만 알림
+                new_keys = current - last_notified
+                if new_keys:
+                    now = time.strftime("%H:%M:%S")
+                    msg = f"[{now}] 멜론 빈자리!\n" + "\n".join(lines)
+                    send_ntfy(msg)
+                last_notified = current
+            else:
+                last_notified = set()
+
             time.sleep(INTERVAL)
+
         except Exception as e:
             print(f"오류: {e}")
             time.sleep(30)
+
 
 if __name__ == "__main__":
     main()
