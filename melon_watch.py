@@ -31,19 +31,19 @@ def in_target_area(s):
 
 
 def smart_decompress(raw_bytes, header_encoding=""):
-    """헤더와 무관하게 바이트 매직 넘버로 압축 감지 후 해제"""
-    # gzip 매직: 1F 8B
+    """압축 해제: 매직 바이트 우선, 그 다음 헤더, 마지막으로 Brotli 강제 시도"""
+    # 1. gzip 매직
     if raw_bytes[:2] == b"\x1f\x8b":
         return gzip.decompress(raw_bytes), "gzip(magic)"
 
-    # zlib/deflate 매직: 78 01 / 78 5E / 78 9C / 78 DA 등
+    # 2. zlib/deflate 매직
     if raw_bytes[:1] == b"\x78":
         try:
             return zlib.decompress(raw_bytes), "zlib(magic)"
         except zlib.error:
             pass
 
-    # 헤더 기반 fallback
+    # 3. 헤더 기반
     enc = (header_encoding or "").lower()
     if "gzip" in enc:
         return gzip.decompress(raw_bytes), "gzip(header)"
@@ -52,14 +52,17 @@ def smart_decompress(raw_bytes, header_encoding=""):
             return zlib.decompress(raw_bytes), "deflate(header)"
         except zlib.error:
             return zlib.decompress(raw_bytes, -zlib.MAX_WBITS), "raw-deflate(header)"
-    if "br" in enc:
-        try:
-            import brotli
-            return brotli.decompress(raw_bytes), "br(header)"
-        except ImportError:
-            raise RuntimeError("Brotli 응답입니다. 'pip install brotli' 후 재시도하세요.")
 
-    # 압축 안 됨
+    # 4. Brotli 강제 시도 (매직 바이트가 없고 헤더도 없을 때)
+    try:
+        import brotli
+        return brotli.decompress(raw_bytes), "br(forced)"
+    except ImportError:
+        raise RuntimeError("Brotli 응답으로 보입니다. 'pip install brotli' 후 재시도하세요.")
+    except Exception:
+        pass
+
+    # 5. 압축되지 않은 것으로 간주
     return raw_bytes, "none"
 
 
@@ -76,7 +79,7 @@ def check_seats():
     headers = {
         "Accept": "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01",
         "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Accept-Encoding": "gzip, deflate",
+        "Accept-Encoding": "gzip, deflate, br",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Cookie": COOKIE,
         "Origin": "https://ticket.melon.com",
@@ -98,7 +101,6 @@ def check_seats():
         detail = e.read().decode("utf-8", errors="replace")[:300]
         raise RuntimeError(f"[HTTP 오류] {e.code} {e.reason}\n응답 내용: {detail}")
 
-    # 진단용 로그 (첫 8바이트 및 헤더)
     print(f"[디버그] Content-Encoding='{content_encoding}', 첫 8바이트={raw_bytes[:8].hex()}")
 
     try:
@@ -119,7 +121,7 @@ def check_seats():
         raise RuntimeError(f"[JSON 아님] 응답 앞부분: {raw[:300]}")
 
     code = str(data.get("code", ""))
-    if code and code not in ("200", "0"):
+    if code and code not in ("200", "0", "0000"):
         raise RuntimeError(
             f"[API 오류] code={code}, message={data.get('message', '')}\n"
             f"RAW: {json.dumps(data, ensure_ascii=False)[:500]}"
