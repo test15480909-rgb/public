@@ -4,7 +4,7 @@ YOASOBI 고양 2027-04-17 19:30 회차의 플로어 F1~F19 구역을 확인하�
 선택 가능한 좌석이 새로 생기면 ntfy로 폰에 알림을 보낸다. 예매는 직접 한다.
 
 실행 예:
-  export MELON_COOKIE="브라우저에서_복사한_Cookie"
+  export MELON_COOKIE='브라우저에서_복사한_전체_Cookie'
   export POC_CODE="WP15"
   export NTFY_TOPIC=mega
   python melon_watch.py
@@ -26,36 +26,53 @@ NEED = int(os.environ.get("NEED", "1"))                # 필요한 최소 빈 �
 
 API_URL = "https://ticket.melon.com/tktapi/product/block/summary.json?v=1"
 
-# ===== 요청 헤더 (여기에 header를 넣습니다) =====
+
+# ===== 요청 헤더 =====
 def build_headers():
     return {
         'Accept': 'text/javascript, application/javascript, */*; q=0.01',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'Cookie': COOKIE,   # 환경변수 MELON_COOKIE 값을 그대로 사용
+        'Cookie': COOKIE,
         'Host': 'ticket.melon.com',
         'Referer': 'https://ticket.melon.com/reservation/popup/stepBlock.htm',
         'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
     }
 
 
+# ===== 좌석 현황 조회 =====
 def check_seats():
     """전체 구역의 좌석 현황을 한 번에 가져온다."""
+    # 9990 오류 해결: perfDate, seatGradeNo, corpCodeNo 필드를 비어 있어도 반드시 포함
     body = urllib.parse.urlencode({
         "prodId": PROD_ID,
         "pocCode": POC_CODE,
         "scheduleNo": SCHEDULE_NO,
+        "perfDate": "",
+        "seatGradeNo": "",
+        "corpCodeNo": "",
     }).encode("utf-8")
 
     req = urllib.request.Request(
         API_URL,
         data=body,
-        headers=build_headers(),   # <-- 여기서 header가 적용됨
+        headers=build_headers(),
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8")
+
+    data = json.loads(raw)
+
+    # 서버가 오류 코드를 반환한 경우 명확히 출력
+    code = str(data.get("code", ""))
+    if code and code not in ("200", "0"):
+        msg = data.get("message", "")
+        raise RuntimeError(f"API 오류 code={code}, message={msg} / raw={raw[:200]}")
+
+    return data
 
 
+# ===== ntfy 알림 =====
 def send_ntfy(msg):
     """ntfy로 폰에 푸시 알림을 보낸다."""
     if not NTFY_TOPIC:
@@ -72,6 +89,7 @@ def send_ntfy(msg):
         print(f"알림 전송 실패: {e}")
 
 
+# ===== 메인 루프 =====
 def main():
     if not COOKIE:
         print("오류: MELON_COOKIE 환경변수가 비어 있습니다.")
@@ -104,7 +122,6 @@ def main():
                     current.add(key)
                     lines.append(f"{key}: {cnt}석")
 
-                # 새로 생긴 구역이 있을 때만 알림
                 new_keys = current - last_notified
                 if new_keys:
                     now = time.strftime("%H:%M:%S")
@@ -116,6 +133,9 @@ def main():
 
             time.sleep(INTERVAL)
 
+        except KeyboardInterrupt:
+            print("\n중지합니다.")
+            break
         except Exception as e:
             print(f"오류: {e}")
             time.sleep(30)
