@@ -42,7 +42,6 @@ def check_seats():
     headers = {
         "Accept": "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01",
         "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Accept-Encoding": "gzip, deflate, br",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Cookie": COOKIE,
         "Origin": "https://ticket.melon.com",
